@@ -49,6 +49,7 @@ const stripeRefunds: ProviderFormat = {
     delegation: TERMS.delegation,
     account: TERMS.account,
     destination: TERMS.destination,
+    currency: TERMS.currency,
     asset: TERMS.asset,
     network: TERMS.network,
   },
@@ -58,7 +59,6 @@ function configFor(label: string, includeRefunds = false): AuditConfig {
   return defineConfig({
     label,
     financialProfile: "provider-effects-only",
-    runsDirectory: resolve(import.meta.dir, "runs"),
     system: {
       compose: resolve(import.meta.dir, "compose.audit.yml"),
       projectDirectory: resolve(import.meta.dir, ".."),

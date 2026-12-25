@@ -11,12 +11,45 @@ permissions:
 
 jobs:
   mandateops:
-    uses: mandateops/audit-action/.github/workflows/audit.yml@60f76329eb6aec2e1db82bc5bfd4c9649ee84a46 # main (v1 tag 33d139f is broken)
-    with:
-      action-ref: 60f76329eb6aec2e1db82bc5bfd4c9649ee84a46
-      mode: local
-      working-directory: audit
-      command: 'command -v bun >/dev/null || { curl -fsSL https://bun.sh/install | bash && export PATH="$HOME/.bun/bin:$PATH"; }; bun install --frozen-lockfile && bun run test:audit'
-      fail-on: FAIL
-    secrets:
-      api-key: ${{ secrets.MANDATEOPS_API_KEY }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Bun
+        run: |
+          curl -fsSL https://bun.sh/install | bash
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+
+      - name: Install audit dependencies
+        working-directory: audit
+        run: bun install --frozen-lockfile
+
+      - name: Run MandateOps audit suite
+        id: audit
+        working-directory: audit
+        continue-on-error: true
+        env:
+          MANDATEOPS_API_KEY: ${{ secrets.MANDATEOPS_API_KEY }}
+        run: bun run test:audit
+
+      - name: Upload sealed MandateOps runs
+        if: always()
+        working-directory: audit
+        env:
+          MANDATEOPS_API_KEY: ${{ secrets.MANDATEOPS_API_KEY }}
+        run: |
+          if [ -d runs ]; then
+            for d in runs/*; do
+              if [ -d "$d" ]; then
+                echo "=== Uploading $d ==="
+                bunx mandateops upload --run-dir "$d" || true
+              fi
+            done
+          else
+            echo "No runs directory found."
+          fi
+
+      - name: Fail if audit tests failed
+        if: steps.audit.outcome != 'success'
+        run: exit 1
