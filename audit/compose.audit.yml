@@ -25,6 +25,8 @@ services:
         python3 /app/audit/bootstrap_saleor.py
         exec uvicorn saleor.asgi:application --host=0.0.0.0 --port=8000 --workers=1 --lifespan=auto --ws=none --no-server-header --no-access-log
     environment:
+      DJANGO_SETTINGS_MODULE: saleor.settings
+      PYTHONPATH: /app
       DATABASE_URL: postgres://saleor:synthetic-test-only@db:5432/saleor?sslmode=disable
       SECRET_KEY: synthetic-audit-secret-key-not-for-production
       DEBUG: "True"
