@@ -16,11 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Show Docker / Compose versions
+      - name: Install Docker Compose v2 (ubuntu-latest ships v5.1.3 which blocks network.host in buildx)
         run: |
-          docker version --format '{{.Server.Version}} / {{.Client.Version}}'
+          mkdir -p ~/.docker/cli-plugins
+          curl -fsSL https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64 -o ~/.docker/cli-plugins/docker-compose
+          chmod +x ~/.docker/cli-plugins/docker-compose
           docker compose version
-          docker buildx version
 
       - name: Install Bun
         run: |
@@ -37,7 +38,6 @@ jobs:
         continue-on-error: true
         env:
           MANDATEOPS_API_KEY: ${{ secrets.MANDATEOPS_API_KEY }}
-          COMPOSE_BAKE: "false"
         run: bun run test:audit
 
       - name: Dump compose logs on failure
