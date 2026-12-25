@@ -1,0 +1,15 @@
+{
+  "name": "saleor-mandateops-audit",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test:audit": "bun test ./saleor.audit.test.ts --timeout 900000"
+  },
+  "devDependencies": {
+    "@mandateops/audit": "0.7.33",
+    "@mandateops/cli": "0.7.33",
+    "@types/bun": "1.2.15",
+    "typescript": "5.8.3"
+  }
+}

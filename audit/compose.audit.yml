@@ -1,0 +1,42 @@
+# Self-contained MandateOps audit Compose file for Saleor (Stripe gateway).
+# No external networks, no host bind mounts, pinned database image digest.
+services:
+  db:
+    image: postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3
+    environment:
+      POSTGRES_USER: saleor
+      POSTGRES_PASSWORD: synthetic-test-only
+      POSTGRES_DB: saleor
+    healthcheck:
+      test: ["CMD", "pg_isready", "--host", "127.0.0.1", "-U", "saleor"]
+      interval: 1s
+      timeout: 3s
+      retries: 60
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    command:
+      - sh
+      - -c
+      - |
+        if [ -n "$${SSL_CERT_FILE:-}" ]; then export REQUESTS_CA_BUNDLE="$${SSL_CERT_FILE}"; fi
+        python3 /app/audit/bootstrap_saleor.py
+        exec uvicorn saleor.asgi:application --host=0.0.0.0 --port=8000 --workers=1 --lifespan=auto --ws=none --no-server-header --no-access-log
+    environment:
+      DATABASE_URL: postgres://saleor:synthetic-test-only@db:5432/saleor?sslmode=disable
+      SECRET_KEY: synthetic-audit-secret-key-not-for-production
+      DEBUG: "True"
+      ALLOWED_HOSTS: "*"
+      ALLOWED_CLIENT_HOSTS: "*"
+      DEFAULT_CHANNEL_SLUG: default-channel
+      HTTP_IP_FILTER_ALLOW_LOOPBACK_IPS: "True"
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/.well-known/jwks.json', timeout=3)"]
+      interval: 2s
+      timeout: 5s
+      retries: 60

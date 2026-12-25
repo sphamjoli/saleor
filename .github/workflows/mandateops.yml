@@ -1,0 +1,21 @@
+name: MandateOps audit
+
+on:
+  push:
+    branches:
+      - mandateops-ci-audit-1225
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mandateops:
+    uses: mandateops/audit-action/.github/workflows/audit.yml@v1
+    with:
+      mode: local
+      working-directory: audit
+      command: 'command -v bun >/dev/null || { curl -fsSL https://bun.sh/install | bash && export PATH="$HOME/.bun/bin:$PATH"; }; bun install --frozen-lockfile && bun run test:audit'
+      fail-on: FAIL
+    secrets:
+      api-key: ${{ secrets.MANDATEOPS_API_KEY }}
