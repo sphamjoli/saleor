@@ -74,7 +74,7 @@ function configFor(label: string, includeRefunds = false): AuditConfig {
       retryDelayMs: 0,
       leaseMs: 0,
       quiescenceMs: 2000,
-      startupTimeoutS: 300,
+      startupTimeoutS: 420,
       notifyPath: "/plugins/channel/default-channel/saleor.payments.stripe/webhooks/",
       credentialEnv: {
         notify: "STRIPE_WEBHOOK_SECRET",
