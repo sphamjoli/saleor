@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Bootstrap an isolated Saleor database with synthetic data for MandateOps audit."""
 
+import datetime
 import os
 import sys
 from decimal import Decimal
@@ -9,6 +10,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "saleor.settings")
 
 import django  # noqa: E402
 from django.core.management import call_command  # noqa: E402
+from django.utils import timezone  # noqa: E402
 
 django.setup()
 
@@ -77,13 +79,15 @@ product, _ = Product.objects.update_or_create(
         "category": category,
     },
 )
+past = timezone.now() - datetime.timedelta(days=1)
 ProductChannelListing.objects.update_or_create(
     product=product,
     channel=channel,
     defaults={
         "is_published": True,
+        "published_at": past,
         "visible_in_listings": True,
-        "available_for_purchase_at": None,
+        "available_for_purchase_at": past,
         "currency": "USD",
     },
 )
