@@ -16,6 +16,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Show Docker / Compose versions
+        run: |
+          docker version --format '{{.Server.Version}} / {{.Client.Version}}'
+          docker compose version
+          docker buildx version
+
       - name: Install Bun
         run: |
           curl -fsSL https://bun.sh/install | bash
@@ -31,7 +37,19 @@ jobs:
         continue-on-error: true
         env:
           MANDATEOPS_API_KEY: ${{ secrets.MANDATEOPS_API_KEY }}
+          COMPOSE_BAKE: "false"
         run: bun run test:audit
+
+      - name: Dump compose logs on failure
+        if: steps.audit.outcome != 'success'
+        working-directory: audit
+        run: |
+          for f in runs/*/compose.log; do
+            if [ -f "$f" ]; then
+              echo "=== $f ==="
+              tail -n 80 "$f"
+            fi
+          done
 
       - name: Upload sealed MandateOps runs
         if: always()
