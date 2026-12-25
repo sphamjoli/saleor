@@ -36,6 +36,7 @@ services:
       HTTP_IP_FILTER_ALLOW_LOOPBACK_IPS: "True"
       SEND_USAGE_TELEMETRY: "False"
       OTEL_SDK_DISABLED: "true"
+      TELEMETRY_INSTRUMENTORS: ""
       TELEMETRY_UNTRACED_PATHS: "/health/,/graphql/,/.well-known/jwks.json,/plugins/channel/default-channel/saleor.payments.stripe/webhooks/"
     depends_on:
       db:
