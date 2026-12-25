@@ -17,8 +17,9 @@ django.setup()
 # 1. Apply migrations
 call_command("migrate", "--noinput", verbosity=1)
 
-from saleor.account.models import Address, User  # noqa: E402
+from saleor.account.models import Address, Group, User  # noqa: E402
 from saleor.channel.models import Channel  # noqa: E402
+from saleor.permission.models import Permission  # noqa: E402
 from saleor.payment.gateways.stripe.consts import PLUGIN_ID, PLUGIN_NAME  # noqa: E402
 from saleor.plugins.models import PluginConfiguration  # noqa: E402
 from saleor.product.models import (  # noqa: E402
@@ -131,6 +132,15 @@ admin.is_superuser = True
 admin.is_confirmed = True
 admin.set_password(admin_password)
 admin.save()
+
+admin_group, _ = Group.objects.update_or_create(
+    name="Audit Full Access",
+    defaults={"restricted_access_to_channels": False},
+)
+manage_orders = Permission.objects.filter(codename="manage_orders").first()
+if manage_orders:
+    admin_group.permissions.add(manage_orders)
+admin.groups.add(admin_group)
 
 # 6. Configure Stripe gateway plugin with synthetic/lab credentials from environment
 stripe_secret = os.environ.get("STRIPE_SECRET_KEY", "sk_test_synthetic_audit_only")
