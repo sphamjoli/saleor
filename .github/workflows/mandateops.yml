@@ -1,0 +1,71 @@
+name: MandateOps audit
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mandateops:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Print runner Docker and Bun versions
+        run: |
+          docker --version
+          docker compose version
+          bun --version
+
+      - name: Install audit dependencies
+        working-directory: audit
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck audit suite
+        working-directory: audit
+        run: bun run typecheck
+
+      - name: Run MandateOps audit suite
+        id: audit
+        working-directory: audit
+        continue-on-error: true
+        env:
+          MANDATEOPS_API_KEY: ${{ secrets.MANDATEOPS_API_KEY }}
+        run: bun run test:audit
+
+      - name: Dump compose logs on failure
+        if: steps.audit.outcome != 'success'
+        working-directory: audit
+        run: |
+          for f in runs/*/compose.log; do
+            if [ -f "$f" ]; then
+              echo "=== $f ==="
+              tail -n 80 "$f"
+            fi
+          done
+
+      - name: Upload sealed MandateOps runs
+        if: always()
+        working-directory: audit
+        env:
+          MANDATEOPS_API_KEY: ${{ secrets.MANDATEOPS_API_KEY }}
+        run: |
+          if [ -d runs ]; then
+            for d in runs/*; do
+              if [ -d "$d" ]; then
+                echo "=== Uploading $d ==="
+                bunx mandateops upload --run-dir "$d" || true
+              fi
+            done
+          else
+            echo "No runs directory found."
+          fi
+
+      - name: Fail if audit tests failed
+        if: steps.audit.outcome != 'success'
+        run: exit 1
