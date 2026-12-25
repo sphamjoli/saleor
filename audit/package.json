@@ -7,8 +7,8 @@
     "test:audit": "bun test ./saleor.audit.test.ts --timeout 900000"
   },
   "devDependencies": {
-    "@mandateops/audit": "0.7.33",
-    "@mandateops/cli": "0.7.33",
+    "@mandateops/audit": "0.7.34",
+    "@mandateops/cli": "0.7.34",
     "@types/bun": "1.2.15",
     "typescript": "5.8.3"
   }

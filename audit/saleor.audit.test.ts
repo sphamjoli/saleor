@@ -1,15 +1,21 @@
 /**
- * MandateOps financial correctness audit of Saleor's Stripe gateway plugin
+ * MandateOps v0.7.34 financial correctness audit of Saleor's Stripe gateway plugin
  * (`saleor.payments.stripe`) through Saleor's normal GraphQL API.
  *
  * Scenarios:
  * 1. Collection (payments in) + duplicate webhook redelivery (`stripe.payments`)
- * 2. Refund under lost response after commit + operator retry (`stripe.payments` + `stripe.refunds`)
- * 3. Over-refund guard: two sequential $15 refunds against a $25 payment (`stripe.payments` + `stripe.refunds`)
+ * 2. Collection with held notification (`Notification.Hold` + `releaseNotifications`)
+ * 3. Refund under lost response after commit + operator retry (`stripe.payments` + `stripe.refunds`, using `bindOriginalPayment`)
+ * 4. Over-refund guard: two sequential $15 refunds against a $25 payment (`stripe.payments` + `stripe.refunds`)
  */
 import { expect, test } from "bun:test";
 import { resolve } from "node:path";
 import {
+  Action,
+  FaultMode,
+  Notification,
+  Outcome,
+  Profile,
   auditRun,
   defineConfig,
   runLimit,
@@ -59,7 +65,7 @@ const stripeRefunds: ProviderFormat = {
 function configFor(label: string, includeRefunds = false): AuditConfig {
   return defineConfig({
     label,
-    financialProfile: "provider-effects-only",
+    financialProfile: Profile.ProviderEffectsOnly,
     system: {
       compose: resolve(import.meta.dir, "compose.audit.yml"),
       projectDirectory: resolve(import.meta.dir, ".."),
@@ -81,7 +87,6 @@ function configFor(label: string, includeRefunds = false): AuditConfig {
       providers: [
         {
           name: "stripe-payments",
-          redirect: "hosts",
           credentialEnv: "STRIPE_SECRET_KEY",
           format: stripePayments,
         },
@@ -89,7 +94,6 @@ function configFor(label: string, includeRefunds = false): AuditConfig {
           ? [
               {
                 name: "stripe-refunds",
-                redirect: "hosts" as const,
                 credentialEnv: "STRIPE_SECRET_KEY",
                 format: stripeRefunds,
               },
@@ -290,6 +294,24 @@ async function createAndProcessCheckout(
   return { checkoutId, paymentId, intentId };
 }
 
+async function queryPaymentStatus(
+  app: string,
+  paymentId: string,
+  adminToken: string,
+  signal?: AbortSignal,
+): Promise<{ chargeStatus: string; capturedAmount: { amount: number } } | null> {
+  const query = `query CheckPayment($id: ID!) {
+    payment(id: $id) {
+      chargeStatus
+      capturedAmount { amount }
+    }
+  }`;
+  const check = await graphql<{
+    payment: { chargeStatus: string; capturedAmount: { amount: number } } | null;
+  }>(app, query, { id: paymentId }, adminToken, signal);
+  return check.payment;
+}
+
 async function ensurePaymentCaptured(
   app: string,
   checkoutId: string,
@@ -297,23 +319,14 @@ async function ensurePaymentCaptured(
   adminToken: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const query = `query CheckPayment($id: ID!) {
-    payment(id: $id) {
-      chargeStatus
-      capturedAmount { amount }
-    }
-  }`;
   for (let i = 0; i < 12; i++) {
-    const check = await graphql<{
-      payment: { chargeStatus: string; capturedAmount: { amount: number } } | null;
-    }>(app, query, { id: paymentId }, adminToken, signal);
-    if (check.payment && check.payment.capturedAmount.amount >= 25) {
-      console.info("Saleor marked payment captured via webhook:", JSON.stringify(check.payment));
+    const payment = await queryPaymentStatus(app, paymentId, adminToken, signal);
+    if (payment && payment.capturedAmount.amount >= 25) {
+      console.info("Saleor marked payment captured via webhook:", JSON.stringify(payment));
       return;
     }
     await Bun.sleep(250);
   }
-  // Fallback: confirm_payment via second checkoutComplete (retrieves PaymentIntent from Stripe)
   console.info("Webhook did not mark payment captured within 3s; calling checkoutComplete confirm fallback...");
   const confirm = await graphql<{
     checkoutComplete: {
@@ -335,13 +348,11 @@ async function ensurePaymentCaptured(
     signal,
   );
   console.info("checkoutComplete confirm fallback result:", JSON.stringify(confirm));
-  const check = await graphql<{
-    payment: { chargeStatus: string; capturedAmount: { amount: number } } | null;
-  }>(app, query, { id: paymentId }, adminToken, signal);
-  console.info("Payment status after confirm fallback:", JSON.stringify(check.payment));
-  if (!check.payment || check.payment.capturedAmount.amount < 25) {
+  const payment = await queryPaymentStatus(app, paymentId, adminToken, signal);
+  console.info("Payment status after confirm fallback:", JSON.stringify(payment));
+  if (!payment || payment.capturedAmount.amount < 25) {
     throw new Error(
-      `Payment still not captured: ${JSON.stringify(check.payment)}`,
+      `Payment still not captured: ${JSON.stringify(payment)}`,
     );
   }
 }
@@ -390,13 +401,15 @@ test(
       const variantId = await getAuditVariantId(app, signal);
       await provider.expectPayment({
         ...TERMS,
-        action: "collection",
+        action: Action.Collection,
         reference: "SALEOR-AUDIT-COLLECTION-1",
         amountMinor: "2500",
-        outcome: "exactly_one_effect",
+        outcome: Outcome.ExactlyOneEffect,
       });
       const { intentId } = await createAndProcessCheckout(app, variantId, signal);
-      const settled = await provider.settle(intentId);
+      const settled = await provider.settle(intentId, {
+        notification: Notification.Deliver,
+      });
       if (settled.effectId === null) {
         throw new Error(`provider.settle refused: ${settled.refused}`);
       }
@@ -410,7 +423,51 @@ test(
 );
 
 test(
-  "Saleor Stripe paymentRefund retry after lost response does not double-refund",
+  "Saleor Stripe collection does not mark paid while notification is held and settles on release",
+  async () => {
+    const config = configFor("saleor stripe collection held notification", false);
+    const result = await auditRun(
+      config,
+      async ({ app, provider, faults, signal }: Fixture) => {
+        const variantId = await getAuditVariantId(app, signal);
+        const adminToken = await getAdminToken(app, signal);
+        await provider.expectPayment({
+          ...TERMS,
+          action: Action.Collection,
+          reference: "SALEOR-AUDIT-COLLECTION-HELD",
+          amountMinor: "2500",
+          outcome: Outcome.ExactlyOneEffect,
+        });
+        const { checkoutId, paymentId, intentId } = await createAndProcessCheckout(
+          app,
+          variantId,
+          signal,
+        );
+        const settled = await provider.settle(intentId, {
+          notification: Notification.Hold,
+        });
+        if (settled.effectId === null) {
+          throw new Error(`provider.settle refused: ${settled.refused}`);
+        }
+        await Bun.sleep(500);
+        const beforeRelease = await queryPaymentStatus(app, paymentId, adminToken, signal);
+        console.info("Payment status while webhook held:", JSON.stringify(beforeRelease));
+        expect(beforeRelease?.capturedAmount.amount ?? 0).toBe(0);
+
+        await faults.releaseNotifications();
+        await ensurePaymentCaptured(app, checkoutId, paymentId, adminToken, signal);
+        await provider.redeliver(settled.effectId, { times: 1 });
+      },
+    );
+    console.info("COLLECTION HELD RESULT:", JSON.stringify(result));
+    expect(result.record_sealed).toBe(true);
+    expect(result.ci_passed).toBe(true);
+  },
+  limit,
+);
+
+test(
+  "Saleor Stripe paymentRefund retry after lost response under cut_connection",
   async () => {
     const config = configFor("saleor stripe refund lost-response retry", true);
     const result = await auditRun(
@@ -419,13 +476,14 @@ test(
         const variantId = await getAuditVariantId(app, signal);
         const adminToken = await getAdminToken(app, signal);
 
-        // 1. Declare collection expectation FIRST, then create and settle payment
+        // 1. Declare refund expectation with originalReference before creating/settling collection
         const authorised = await provider.expectPayment({
           ...TERMS,
-          action: "collection",
+          action: Action.Refund,
           reference: "SALEOR-AUDIT-REFUND-LOST-RESP",
+          originalReference: "SALEOR-AUDIT-ORIG-LOST-RESP",
           amountMinor: "2500",
-          outcome: "exactly_one_effect",
+          outcome: Outcome.ExactlyOneEffect,
         });
 
         const { checkoutId, paymentId, intentId } = await createAndProcessCheckout(
@@ -433,16 +491,19 @@ test(
           variantId,
           signal,
         );
-        const settled = await provider.settle(intentId);
+        const settled = await provider.settle(intentId, {
+          notification: Notification.Deliver,
+        });
         if (settled.effectId === null) {
           throw new Error(`provider.settle refused: ${settled.refused}`);
         }
         await ensurePaymentCaptured(app, checkoutId, paymentId, adminToken, signal);
+        await authorised.bindOriginalPayment(intentId);
 
-        // 2. Arm lost-response fault before calling paymentRefund
+        // 2. Arm lost-response fault directly against the refund
         await faults.loseResponseAfterCommit({
           payment: authorised,
-          mode: "cut_connection",
+          mode: FaultMode.CutConnection,
         });
 
         // First attempt: provider commits refund, connection is cut before reply reaches Saleor
@@ -481,12 +542,13 @@ test(
         const variantId = await getAuditVariantId(app, signal);
         const adminToken = await getAdminToken(app, signal);
 
-        await provider.expectPayment({
+        const authorised = await provider.expectPayment({
           ...TERMS,
-          action: "collection",
+          action: Action.Refund,
           reference: "SALEOR-AUDIT-OVER-REFUND",
-          amountMinor: "2500",
-          outcome: "exactly_one_effect",
+          originalReference: "SALEOR-AUDIT-ORIG-OVER-REFUND",
+          amountMinor: "1500",
+          outcome: Outcome.ExactlyOneEffect,
         });
 
         const { checkoutId, paymentId, intentId } = await createAndProcessCheckout(
@@ -494,11 +556,15 @@ test(
           variantId,
           signal,
         );
-        const settled = await provider.settle(intentId);
+        const settled = await provider.settle(intentId, {
+          notification: Notification.Deliver,
+        });
         if (settled.effectId === null) {
           throw new Error(`provider.settle refused: ${settled.refused}`);
         }
         await ensurePaymentCaptured(app, checkoutId, paymentId, adminToken, signal);
+        await authorised.bindOriginalPayment(intentId);
+        await provider.redeliver(settled.effectId, { times: 1 });
 
         const first = await callPaymentRefund(app, paymentId, 15.0, adminToken, signal);
         console.info("First $15 refund:", JSON.stringify(first));

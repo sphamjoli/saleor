@@ -1,9 +1,7 @@
 name: MandateOps audit
 
 on:
-  push:
-    branches:
-      - mandateops-ci-audit-1225
+  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -16,21 +14,21 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Docker Compose v2.40.3 (ubuntu-latest ships v5.1.3 which blocks network.host in buildx)
-        run: |
-          mkdir -p ~/.docker/cli-plugins
-          curl -fsSL https://github.com/docker/compose/releases/download/v2.40.3/docker-compose-linux-x86_64 -o ~/.docker/cli-plugins/docker-compose
-          chmod +x ~/.docker/cli-plugins/docker-compose
-          docker compose version
+      - uses: oven-sh/setup-bun@v2
 
-      - name: Install Bun
+      - name: Print runner Docker and Bun versions
         run: |
-          curl -fsSL https://bun.sh/install | bash
-          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          docker --version
+          docker compose version
+          bun --version
 
       - name: Install audit dependencies
         working-directory: audit
         run: bun install --frozen-lockfile
+
+      - name: Typecheck audit suite
+        working-directory: audit
+        run: bun run typecheck
 
       - name: Run MandateOps audit suite
         id: audit
@@ -38,7 +36,6 @@ jobs:
         continue-on-error: true
         env:
           MANDATEOPS_API_KEY: ${{ secrets.MANDATEOPS_API_KEY }}
-          COMPOSE_BAKE: "false"
         run: bun run test:audit
 
       - name: Dump compose logs on failure
